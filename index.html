@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Milhões HENERAFI | Gestão de Pagamentos</title>
+    <!-- Carregamento do Tailwind CSS e Font Inter -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+        
+        html {
+            font-family: 'Inter', sans-serif;
+        }
+
+        /* Cores Dracula (Tema Escuro) */
+        .dracula-bg { background-color: #282a36; } 
+        .dracula-text { color: #f8f8f2; } 
+
+        /* Cores Light Theme (Alto Contraste) */
+        .light-theme {
+             background-color: #f0f4f8 !important; 
+             color: #1f2937 !important; 
+        }
+        .light-theme .dracula-bg, .light-theme .bg-gray-800, .light-theme .bg-gray-900 { background-color: #ffffff !important; }
+        .light-theme .text-gray-300 { color: #4b5563 !important; } 
+        .light-theme .text-gray-400 { color: #6b7280 !important; } 
+        .light-theme .text-gray-500 { color: #9ca3af !important; }
+        .light-theme .border-gray-700 { border-color: #e5e7eb !important; } 
+        .light-theme .bg-gray-700 { background-color: #e5e7eb !important; } 
+        .light-theme .border-gray-600 { border-color: #d1d5db !important; }
+        .light-theme .text-gray-200 { color: #1f2937 !important; }
+        .light-theme .text-purple-400 { color: #8b5cf6 !important; } 
+        .light-theme .text-pink-500 { color: #d946ef !important; } /* Magenta for titles */
+        
+        /* CSS para o círculo de progresso */
+        .progress-ring-circle {
+            transition: stroke-dashoffset 0.35s;
+            transform: rotate(-90deg);
+            transform-origin: 50% 50%;
+        }
+
+        /* CSS para remover as setas (spin buttons) de input[type=number] e para o PIN */
+        input[type=number]::-webkit-inner-spin-button, 
+        input[type=number]::-webkit-outer-spin-button { 
+          -webkit-appearance: none; 
+          margin: 0; 
+        }
+        input[type=number] { 
+          -moz-appearance: textfield; 
+        }
+        #admin-pin-input {
+            letter-spacing: 0.5em; 
+        }
+        
+    </style>
+
+    <!-- INÍCIO: LÓGICA DA APLICAÇÃO (USANDO LOCAL STORAGE) -->
+    <script type="text/javascript">
+        
+        // --- Variáveis de Estado da Aplicação (Global) ---
+        let appState = {
+            view: 'dashboard', 
+            selectedUserId: null,
+            payments: {}, // Dados carregados do Local Storage
+            prizes: {},   // Dados carregados do Local Storage
+            currentYear: new Date().getFullYear(), 
+            theme: 'dark',          
+            adminCodeAuthenticatedYear: null, 
+            isAuthReady: true, // Sempre true, pois não há autenticação externa
+            userId: 'local-user', // ID de usuário estático
+        };
+        
+        let resetConfirmationTimeout = null;
+
+        // --- Constantes da Aplicação ---
+        const USERS = [
+            { id: 'u1', name: 'Helder' },
+            { id: 'u2', name: 'Nelo' },
+            { id: 'u3', name: 'Vitor' },
+            { id: 'u4', name: 'Filipe' },
+            { id: 'u5', name: 'Nuno' },
+        ];
+        
+        const USER_COLORS = { 
+            'u1': { border: 'border-pink-500', ring: 'ring-pink-500', text: 'text-pink-400' },
+            'u2': { border: 'border-yellow-500', ring: 'ring-yellow-500', text: 'text-yellow-400' },
+            'u3': { border: 'border-green-500', ring: 'ring-green-500', text: 'text-green-400' },
+            'u4': { border: 'border-cyan-500', ring: 'ring-cyan-500', text: 'text-cyan-400' },
+            'u5': { border: 'border-purple-500', ring: 'ring-purple-500', text: 'text-purple-400' },
+        };
+
+        const PAYMENT_AMOUNT = 6;
+        const CAIXA_PER_WEEK = 1; 
+        const TOTAL_WEEKS = 52;
+        
+        const START_YEAR = 2026;
+        const END_YEAR = 2035;
+
+        // --- Funções de Ajuda e Inicialização ---
+        const isAdminForCurrentYear = () => appState.currentYear === appState.adminCodeAuthenticatedYear;
+        const formatDate = (date) => date.toLocaleDateString('pt-PT', { month: 'short', day: 'numeric' });
+        const formatFullDate = (date) => date.toLocaleDateString('pt-PT', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' });
+        const formatCurrency = (value) => {
+            const num = parseFloat(value);
+            return isNaN(num) ? '€0.00' : num.toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+        }
+        
+        function getPrizeDates(year) {
+            const dates = [];
+            let date = new Date(`${year}-01-01`); 
+            const endDate = new Date(`${year}-12-31`);
+            while (date.getFullYear() === year) {
+                const day = date.getDay(); 
+                if (day === 2 || day === 5) { 
+                    dates.push(new Date(date.getTime()));
+                }
+                date.setDate(date.getDate() + 1);
+                if (date > endDate) break;
+            }
+            return dates;
+        }
+
+        function getWeeks(year) {
+            const weeks = [];
+            let weekStart = new Date(`${year}-01-01`); 
+            while (weekStart.getDay() !== 1) { 
+                weekStart.setDate(weekStart.getDate() + 1);
+            }
+            for (let i = 1; i <= TOTAL_WEEKS; i++) {
+                const weekEnd = new Date(weekStart);
+                weekEnd.setDate(weekEnd.getDate() + 6); 
+                weeks.push({
+                    weekNumber: i,
+                    weekStart: new Date(weekStart.getTime()),
+                    weekEnd: new Date(weekEnd.getTime()),
+                    label: `Semana ${i}: ${formatDate(weekStart)} - ${formatDate(weekEnd)}`
+                });
+                weekStart.setDate(weekStart.getDate() + 7); 
+            }
+            return weeks;
+        }
+
+        // --- FUNÇÕES DE PERSISTÊNCIA (LOCAL STORAGE) ---
+        
+        // 1. Chave única para o Local Storage por ano
+        const getLocalStorageKey = (year) => `HENERAFI_DATA_${String(year)}`;
+
+        // 2. Carregar Estado do Local Storage
+        function loadStateFromLocalStorage(year) {
+            const key = getLocalStorageKey(year);
+            const savedData = localStorage.getItem(key);
+
+            if (savedData) {
+                try {
+                    const data = JSON.parse(savedData);
+                    appState.payments = data.payments || {};
+                    appState.prizes = data.prizes || {};
+                    console.log(`Dados para ${year} carregados do Local Storage.`);
+                } catch (e) {
+                    console.error("Erro ao analisar dados do Local Storage:", e);
+                    appState.payments = {};
+                    appState.prizes = {};
+                }
+            } else {
+                appState.payments = {};
+                appState.prizes = {};
+                console.log(`Nenhum dado encontrado para o ano ${year}. Usando estado vazio.`);
+            }
+        }
+        
+        // 3. Salvar Estado no Local Storage
+        function saveStateToLocalStorage(year) {
+            const key = getLocalStorageKey(year);
+            const dataToSave = {
+                payments: appState.payments,
+                prizes: appState.prizes,
+            };
+            localStorage.setItem(key, JSON.stringify(dataToSave));
+            console.log(`Estado para ${year} salvo no Local Storage.`);
+        }
+
+        // 4. Atualização de Pagamento
+        function handlePaymentToggle(userId, weekNumber, isPaid) {
+            if (!isAdminForCurrentYear()) {
+                promptForAdminCode(appState.currentYear);
+                return;
+            }
+
+            const userPayments = appState.payments[userId] || {};
+            
+            // Constrói o novo objeto de pagamento
+            const paymentData = isPaid 
+                ? { isPaid: true, paidOn: new Date().toISOString(), amount: PAYMENT_AMOUNT }
+                : { isPaid: false, paidOn: null, amount: PAYMENT_AMOUNT };
+
+            appState.payments = {
+                ...appState.payments,
+                [userId]: {
+                    ...userPayments,
+                    [weekNumber]: paymentData
+                }
+            };
+            
+            saveStateToLocalStorage(appState.currentYear);
+            render(); 
+        }
+
+        // 5. Atualização de Prêmios
+        function handlePrizeRegistration(dateString) {
+            if (!isAdminForCurrentYear()) {
+                promptForAdminCode(appState.currentYear);
+                return;
+            }
+
+            const inputEl = document.getElementById(`prize-input-${dateString}`);
+            const amount = parseFloat(inputEl.value); 
+
+            if (isNaN(amount) || amount < 0) {
+                console.error("Por favor, insira um valor de prêmio válido.");
+                inputEl.value = '0.00'; 
+                return;
+            }
+            
+            const dayOfWeek = new Date(dateString).toLocaleDateString('pt-PT', { weekday: 'long' });
+
+            const prizeData = {
+                amount: amount.toFixed(2), 
+                dayOfWeek: dayOfWeek,
+            };
+
+            appState.prizes = {
+                ...appState.prizes,
+                [dateString]: prizeData
+            };
+            
+            saveStateToLocalStorage(appState.currentYear);
+            render(); 
+        }
+        
+        // 6. Reset/Zerar Dados
+        function performDataReset() {
+             if (!isAdminForCurrentYear()) {
+                console.error("Ação de reset não autorizada.");
+                return;
+            }
+
+            localStorage.removeItem(getLocalStorageKey(appState.currentYear));
+                
+            appState.adminCodeAuthenticatedYear = null; 
+            console.log(`TODOS os dados para o ano ${appState.currentYear} foram apagados do Local Storage.`);
+            
+            loadStateFromLocalStorage(appState.currentYear); // Recarrega o estado vazio
+            
+            if (resetConfirmationTimeout) {
+                clearTimeout(resetConfirmationTimeout);
+                resetConfirmationTimeout = null;
+            }
+            setView('dashboard');
+        }
+
+        // --- FUNÇÕES DE RENDERIZAÇÃO E UI (Mantidas) ---
+
+        function renderHeader() { 
+            const yearSelectorEl = document.getElementById('year-selector');
+            const themeToggleEl = document.getElementById('theme-toggle');
+            const bodyEl = document.body;
+
+            bodyEl.classList.toggle('light-theme', appState.theme === 'light');
+            
+            if (themeToggleEl) {
+                const isDark = appState.theme === 'dark';
+                if (isDark) {
+                    themeToggleEl.innerHTML = `
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+                        </svg>
+                    `;
+                    themeToggleEl.classList.remove('text-gray-900', 'bg-gray-200', 'hover:bg-gray-300');
+                    themeToggleEl.classList.add('text-yellow-400', 'bg-gray-700', 'hover:bg-gray-600');
+                } else {
+                    themeToggleEl.innerHTML = `
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="4"/>
+                            <path d="M12 2v2"/>
+                            <path d="M12 20v2"/>
+                            <path d="m4.93 4.93 1.41 1.41"/>
+                            <path d="m17.66 17.66 1.41 1.41"/>
+                            <path d="M2 12h2"/>
+                            <path d="M20 12h2"/>
+                            <path d="m6.34 17.66-1.41 1.41"/>
+                            <path d="m19.07 4.93-1.41 1.41"/>
+                        </svg>
+                    `;
+                    themeToggleEl.classList.add('text-gray-900', 'bg-gray-200', 'hover:bg-gray-300');
+                    themeToggleEl.classList.remove('text-yellow-400', 'bg-gray-700', 'hover:bg-gray-600');
+                }
+            }
+
+            if (yearSelectorEl) {
+                yearSelectorEl.innerHTML = '';
+                for (let y = START_YEAR; y <= END_YEAR; y++) {
+                    const option = document.createElement('option');
+                    option.value = y;
+                    option.textContent = `${y}`; 
+                    if (y === appState.currentYear) {
+                        option.selected = true;
+                    }
+                    yearSelectorEl.appendChild(option);
+                }
+                if (appState.theme === 'light') {
+                    yearSelectorEl.classList.remove('bg-gray-700', 'text-white');
+                    yearSelectorEl.classList.add('bg-gray-200', 'text-gray-900');
+                } else {
+                    yearSelectorEl.classList.add('bg-gray-700', 'text-white');
+                    yearSelectorEl.classList.remove('bg-gray-200', 'text-gray-900');
+                }
+            }
+        }
+        
+        function setView(view, userId = null) {
+            appState.view = view;
+            appState.selectedUserId = userId;
+            render();
+        }
+
+        function toggleTheme() {
+            appState.theme = appState.theme === 'dark' ? 'light' : 'dark';
+            renderHeader(); 
+            render(); 
+        }
+
+        function handleYearChange(year) {
+            const newYear = parseInt(year);
+            if (newYear !== appState.currentYear) {
+                promptForAdminCode(newYear); 
+            } else {
+                render();
+            }
+        }
+
+        function setYear(newYear) {
+            appState.currentYear = newYear;
+            if (appState.adminCodeAuthenticatedYear !== newYear) {
+                appState.adminCodeAuthenticatedYear = null;
+            }
+            
+            // Carrega o estado do Local Storage para o novo ano
+            loadStateFromLocalStorage(newYear);
+            render();
+        }
+
+        function showAdminModal(year) { 
+            const modal = document.getElementById('admin-pin-modal');
+            const targetYearEl = document.getElementById('admin-target-year');
+            const pinInput = document.getElementById('admin-pin-input');
+            const errorMsg = document.getElementById('admin-error-message');
+
+            if (!modal) return;
+
+            targetYearEl.textContent = year;
+            pinInput.value = '';
+            errorMsg.classList.add('hidden');
+            modal.classList.remove('hidden');
+        }
+
+        function hideAdminModal() {
+            document.getElementById('admin-pin-modal').classList.add('hidden');
+        }
+
+        function promptForAdminCode(yearToAuthenticate) {
+            window.targetYear = yearToAuthenticate; 
+            showAdminModal(yearToAuthenticate);
+        }
+
+        function checkPinAndAuthenticate() {
+            const pinInput = document.getElementById('admin-pin-input');
+            const errorMsg = document.getElementById('admin-error-message');
+            const enteredPin = pinInput.value;
+            const targetYear = window.targetYear;
+
+            errorMsg.classList.add('hidden');
+
+            // CÁLCULO DO PIN ESPERADO: Ano * Últimos Dois Dígitos
+            const expectedPinNumber = targetYear * (targetYear % 100);
+            const expectedPin = String(expectedPinNumber); 
+            
+            let finalExpectedPin = expectedPin;
+            if (expectedPin.length > 5) {
+                finalExpectedPin = expectedPin.substring(expectedPin.length - 5);
+            }
+            
+            if (enteredPin === finalExpectedPin) {
+                appState.adminCodeAuthenticatedYear = targetYear;
+                setYear(targetYear); 
+                hideAdminModal();
+            } else {
+                errorMsg.classList.remove('hidden');
+                pinInput.value = '';
+                console.warn(`PIN incorreto para o ano ${targetYear}.`);
+            }
+        }
+        
+        function renderDashboard() { 
+            const dashboardEl = document.getElementById('dashboard-view');
+            if (!dashboardEl) return;
+            
+            const isAdmin = isAdminForCurrentYear(); 
+            const YEAR = appState.currentYear;
+            const WEEKS = getWeeks(YEAR);
+            const PRIZE_DATES = getPrizeDates(YEAR);
+            const TOTAL_PRIZE_ENTRIES = PRIZE_DATES.length;
+            
+            // 2. Cálculos de Pagamentos (Utilizando dados do appState/Local Storage)
+            let totalPaid = 0; 
+            let totalPaidWeeks = 0; 
+            let totalExpected = USERS.length * TOTAL_WEEKS * PAYMENT_AMOUNT;
+            
+            USERS.forEach(user => {
+                const userPayments = appState.payments[user.id] || {};
+                WEEKS.forEach(week => {
+                    if (userPayments[week.weekNumber]?.isPaid) {
+                        totalPaid += PAYMENT_AMOUNT;
+                        totalPaidWeeks += 1; 
+                    }
+                });
+            });
+            
+            // 3. Calcular Prêmios Stats
+            let totalTuesdayPrizes = 0;
+            let totalFridayPrizes = 0;
+            let totalTuesdayRegistered = 0;
+            let totalFridayRegistered = 0;
+            let totalTuesdayDays = 0;
+            let totalFridayDays = 0;
+
+            PRIZE_DATES.forEach(dateObj => {
+                const dateString = dateObj.toISOString().split('T')[0];
+                const prizeAmount = parseFloat(appState.prizes[dateString]?.amount || 0);
+                const day = dateObj.getDay();
+
+                if (day === 2) { 
+                    totalTuesdayDays++;
+                    if (prizeAmount > 0) {
+                        totalTuesdayRegistered++;
+                        totalTuesdayPrizes += prizeAmount;
+                    }
+                } else if (day === 5) {
+                    totalFridayDays++;
+                    if (prizeAmount > 0) {
+                        totalFridayRegistered++;
+                        totalFridayPrizes += prizeAmount;
+                    }
+                }
+            });
+
+            // 4. CÁLCULO EM CAIXA
+            const totalPrizes = totalTuesdayPrizes + totalFridayPrizes;
+            const totalCaixaContribution = totalPaidWeeks * CAIXA_PER_WEEK;
+            const cashInHand = totalCaixaContribution + totalPrizes;
+            
+            // Variáveis formatadas
+            const totalCollected = formatCurrency(totalPaid);
+            const totalPrizeMoneyFormatted = formatCurrency(totalPrizes); 
+            const totalMissing = formatCurrency(totalExpected - totalPaid);
+            const formattedCashInHand = formatCurrency(cashInHand);
+            const totalCaixaContributionFormatted = formatCurrency(totalCaixaContribution);
+            const totalTuesdayPrizesFormatted = formatCurrency(totalTuesdayPrizes);
+            const totalFridayPrizesFormatted = formatCurrency(totalFridayPrizes);
+
+            // Helper para o anel de progresso SVG
+            const createProgressRing = (percentage, ringColor, textColorClass) => {
+                const radius = 30;
+                const circumference = 2 * Math.PI * radius;
+                const offset = circumference - (percentage / 100) * circumference;
+
+                return `
+                    <svg class="progress-ring ${textColorClass}" width="80" height="80" viewBox="0 0 80 80">
+                        <circle stroke="${appState.theme === 'light' ? '#E5E7EB' : '#4B5563'}" stroke-width="8" fill="transparent" r="${radius}" cx="40" cy="40"/>
+                        <circle class="progress-ring-circle"
+                                stroke="${ringColor}"
+                                stroke-width="8"
+                                stroke-linecap="round"
+                                fill="transparent"
+                                r="${radius}"
+                                cx="40"
+                                cy="40"
+                                style="stroke-dasharray: ${circumference} ${circumference}; stroke-dashoffset: ${offset};"
+                        />
+                        <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" class="text-base font-bold" fill="currentColor">${percentage.toFixed(0)}%</text>
+                    </svg>
+                `;
+            };
+            
+            // --- LÓGICA DE CORES PARA OS CARTÕES DE RESUMO (Sólido) ---
+            const lightCardText = 'text-gray-900'; 
+            const darkCardText = 'text-white';
+            const detailTextClass = appState.theme === 'light' ? 'text-gray-700' : 'text-gray-200';
+            const redTextClass = appState.theme === 'light' ? 'text-red-700' : 'text-red-500';
+
+            const cardDefinitions = [
+                { 
+                    title: 'Em Caixa (Balanço)', 
+                    value: formattedCashInHand, 
+                    bgClass: appState.theme === 'light' ? 'bg-indigo-300' : 'bg-indigo-700',
+                    valueClass: appState.theme === 'light' ? 'text-indigo-800' : 'text-indigo-200',
+                    details: [
+                        `Contribuição p/ Caixa: ${totalCaixaContributionFormatted}`,
+                        `Prémios Recebidos: ${totalPrizeMoneyFormatted}`
+                    ]
+                },
+                { 
+                    title: 'Prêmios de Terça', 
+                    value: totalTuesdayPrizesFormatted, 
+                    bgClass: appState.theme === 'light' ? 'bg-green-300' : 'bg-green-700',
+                    valueClass: appState.theme === 'light' ? 'text-green-800' : 'text-green-200',
+                    details: [
+                        `Dias Registados: ${totalTuesdayRegistered} de ${totalTuesdayDays}`,
+                        `Média p/ Sorteio: ${totalTuesdayRegistered > 0 ? formatCurrency(totalTuesdayPrizes / totalTuesdayRegistered) : formatCurrency(0)}`
+                    ]
+                },
+                { 
+                    title: 'Prêmios de Sexta', 
+                    value: totalFridayPrizesFormatted, 
+                    bgClass: appState.theme === 'light' ? 'bg-yellow-300' : 'bg-yellow-700',
+                    valueClass: appState.theme === 'light' ? 'text-yellow-800' : 'text-yellow-200',
+                    details: [
+                        `Dias Registados: ${totalFridayRegistered} de ${totalFridayDays}`,
+                        `Média p/ Sorteio: ${totalFridayRegistered > 0 ? formatCurrency(totalFridayPrizes / totalFridayRegistered) : formatCurrency(0)}`
+                    ]
+                },
+                { 
+                    title: `Total Pago (${YEAR})`, 
+                    value: totalCollected, 
+                    bgClass: appState.theme === 'light' ? 'bg-pink-300' : 'bg-pink-700',
+                    // FORÇAR TODO O TEXTO A BRANCO
+                    titleClassOverride: 'text-white', 
+                    valueClass: 'text-white', 
+                    detailClassOverride: 'text-white',
+                    details: [
+                        `Total Esperado: ${formatCurrency(totalExpected)}`,
+                        // Manter o alerta vermelho dentro do span
+                        `<span class="${redTextClass} font-bold">Falta Pagar: ${totalMissing}</span>` 
+                    ]
+                },
+            ];
+
+            const summaryCardsHtml = cardDefinitions.map(card => {
+                // Determine classes, usando override se existir (para Total Pago)
+                const finalTitleClass = card.titleClassOverride || (appState.theme === 'light' ? lightCardText : darkCardText);
+                const finalDetailClass = card.detailClassOverride || detailTextClass;
+                const finalValueClass = card.valueClass;
+
+                return `
+                    <div class="p-5 ${card.bgClass} rounded-xl shadow-2xl transition duration-300 hover:scale-[1.01]">
+                        <!-- Título com override -->
+                        <p class="text-sm font-medium ${finalTitleClass}">${card.title}</p>
+                        <!-- Valor principal com override -->
+                        <p class="text-4xl font-extrabold mt-1 ${finalValueClass}">${card.value}</p>
+                        <!-- Detalhes com override -->
+                        <div class="mt-3 space-y-1 text-sm ${finalDetailClass}">
+                            ${card.details.map(detail => `<p class="text-xs">${detail}</p>`).join('')}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            
+            // --- FIM LÓGICA DE CORES ---
+
+
+            // --- Geração do Botão de Reset (Apenas Admin) ---
+            const resetButtonHtml = isAdmin ? `
+                <div class="p-4 ${appState.theme === 'light' ? 'bg-white' : 'bg-gray-700'} rounded-xl shadow-xl border-2 border-red-500 text-center">
+                    <button id="reset-data-button" 
+                            onclick="window.app.promptForResetConfirmation()"
+                            class="w-full bg-gray-600 hover:bg-gray-700 text-white font-bold py-3 rounded-lg transition duration-300 shadow-lg text-sm">
+                        🚨 Ação Admin: Zerar Todos os Dados do Ano ${YEAR} (Local Storage)
+                    </button>
+                </div>
+            ` : '';
+
+            dashboardEl.innerHTML = `
+                <div class="space-y-6">
+                    <!-- Botão de Reset (Se Admin) -->
+                    ${resetButtonHtml} 
+                    
+                    <!-- Resumo Geral em Cartões (4 Cartões em Grid) -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                        ${summaryCardsHtml}
+                    </div>
+                    
+                    <!-- Resumo por Utilizador (em Cartões) -->
+                    <div class="p-6 rounded-lg shadow-xl ${appState.theme === 'light' ? 'bg-gray-100' : 'bg-gray-800'}">
+                        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                            ${USERS.map(user => {
+                                const userPayments = appState.payments[user.id] || {};
+                                const weeksPaid = Object.values(userPayments).filter(p => p.isPaid).length;
+                                const totalPaidUser = weeksPaid * PAYMENT_AMOUNT;
+                                const percentage = (weeksPaid / TOTAL_WEEKS) * 100;
+                                
+                                let ringColor = '#f87171'; // Red
+                                if (percentage >= 75) {
+                                    ringColor = '#4ade80'; // Green
+                                } else if (percentage >= 50) {
+                                    ringColor = '#fbbf24'; // Yellow
+                                }
+                                
+                                const userColors = USER_COLORS[user.id] || { border: 'border-gray-700', ring: 'ring-pink-500', text: 'text-pink-400' };
+
+                                const userColorBase = userColors.text.split('-')[1]; 
+                                const buttonClass = `bg-${userColorBase}-600 hover:bg-${userColorBase}-700`; 
+                                const userCardBg = appState.theme === 'light' ? 'bg-white' : 'bg-gray-900';
+                                const userTextClass = userColors.text;
+
+                                return `
+                                    <!-- Cartão do Utilizador com Cores Únicas -->
+                                    <div class="flex flex-col items-center p-4 ${userCardBg} rounded-xl transition duration-300 hover:ring-2 ${userColors.ring} shadow-xl border-b-4 ${userColors.border}">
+                                        <h3 class="font-bold text-lg ${userTextClass} mb-3">${user.name}</h3>
+                                        
+                                        <!-- Anel de Progresso -->
+                                        ${createProgressRing(percentage, ringColor, userTextClass)}
+
+                                        <p class="text-xs ${detailTextClass} mt-4">${weeksPaid} de ${TOTAL_WEEKS} Semanas</p>
+                                        <!-- Total Pago -->
+                                        <p class="text-xl font-bold ${userTextClass} mt-1">${formatCurrency(totalPaidUser)}</p>
+
+                                        <!-- Botão Atualizado -->
+                                        <button onclick="window.app.setView('paymentPage', '${user.id}')"
+                                            class="mt-3 w-full text-xs ${buttonClass} text-white font-bold py-2 px-3 rounded-full transition duration-300 shadow-lg flex items-center justify-center">
+                                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="m9 18 6-6-6-6"/>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+                    
+                    <!-- Registo de Prêmios (Detalhado) -->
+                    <div class="p-4 rounded-lg shadow-xl relative ${appState.theme === 'light' ? 'bg-white' : 'bg-gray-800'}">
+                        <h2 class="text-xl font-semibold text-purple-400 mb-4 border-b pb-2 ${appState.theme === 'light' ? 'border-gray-300' : 'border-gray-700'}">Registo de Prêmios (Detalhado - ${YEAR})</h2>
+                        
+                        <h3 class="text-lg font-bold ${appState.theme === 'light' ? 'text-gray-900' : 'text-gray-300'} mb-3">Datas de Prêmios (${TOTAL_PRIZE_ENTRIES} entradas)</h3>
+
+                        <div class="max-h-96 overflow-y-auto pr-2 space-y-2">
+                            ${PRIZE_DATES.map((dateObj, index) => { 
+                                const dateString = dateObj.toISOString().split('T')[0];
+                                // Nota: appState.prizes[dateString]?.amount é uma string (ex: "12.00") ou undefined
+                                const prizeAmountString = appState.prizes[dateString]?.amount || '0.00';
+                                
+                                const prizeAmount = parseFloat(prizeAmountString);
+                                const isRegistered = prizeAmount > 0;
+                                
+                                const listBgClass = appState.theme === 'light' ? 'bg-gray-50' : 'bg-gray-900';
+                                const inputBgClass = appState.theme === 'light' ? 'bg-gray-200 text-gray-900' : 'bg-gray-700 text-white';
+                                const displayIndex = index + 1;
+
+                                return `
+                                    <div class="flex flex-col sm:flex-row items-center justify-between p-3 ${listBgClass} rounded-lg border-l-4 border-solid ${isRegistered ? 'border-yellow-500' : 'border-gray-500'}">
+                                        <span class="font-mono text-xs ${isRegistered ? 'text-yellow-500 font-semibold' : 'text-gray-500'} w-full sm:w-1/4 mb-2 sm:mb-0">#${displayIndex} - ${formatFullDate(dateObj)}</span>
+                                        
+                                        <div class="flex items-center w-full sm:w-2/5 ${inputBgClass} border border-gray-600 rounded mb-2 sm:mb-0">
+                                            <span class="text-sm ${appState.theme === 'light' ? 'text-gray-600' : 'text-gray-400'} pl-3">€</span>
+                                            <!-- Input Fica habilitado se for Admin -->
+                                            <input type="number" 
+                                                   id="prize-input-${dateString}" 
+                                                   value="${prizeAmountString}"
+                                                   min="0"
+                                                   step="0.01"
+                                                   placeholder="0.00"
+                                                   ${isAdmin ? '' : 'readonly'}
+                                                   class="w-full p-1 text-sm ${inputBgClass} text-right rounded-r outline-none border-0 focus:ring-0 ${isAdmin ? '' : 'cursor-not-allowed'}"
+                                            >
+                                        </div>
+
+                                        <!-- Botão chama a função que manipula o Local Storage -->
+                                        <button onclick="window.app.handlePrizeRegistration('${dateString}')"
+                                                class="w-full sm:w-auto text-xs font-bold py-1 px-3 rounded-full transition duration-300 shadow-md ${isAdmin ? 'bg-cyan-600 hover:bg-cyan-700 text-white' : 'bg-pink-600 hover:bg-pink-700 text-white'}">
+                                            ${isAdmin ? (isRegistered ? 'Atualizar' : 'Registar') : 'PIN Req.'} 
+                                        </button>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderPaymentPage() { 
+            const paymentEl = document.getElementById('payment-page-view');
+            if (!paymentEl) return;
+
+            const isAdmin = isAdminForCurrentYear(); 
+            const user = USERS.find(u => u.id === appState.selectedUserId);
+            if (!user) {
+                paymentEl.innerHTML = `<p class="text-red-500 p-4">Utilizador não encontrado.</p>`;
+                return;
+            }
+
+            const YEAR = appState.currentYear;
+            const WEEKS = getWeeks(YEAR);
+
+            const userPayments = appState.payments[user.id] || {};
+            const weeksPaid = Object.values(userPayments).filter(p => p.isPaid).length;
+            const totalPaid = weeksPaid * PAYMENT_AMOUNT;
+            
+            const cardBgClass = appState.theme === 'light' ? 'bg-white' : 'bg-gray-800'; 
+            const detailCardBgClass = appState.theme === 'light' ? 'bg-gray-100' : 'bg-gray-700';
+            const listBgClass = appState.theme === 'light' ? 'bg-white' : 'bg-gray-900';
+            const textGrayClass = appState.theme === 'light' ? 'text-gray-600' : 'text-gray-400';
+            const textDarkClass = appState.theme === 'light' ? 'text-gray-900' : 'text-gray-200';
+
+
+            const calendarHtml = WEEKS.map(week => {
+                const isPaid = userPayments[week.weekNumber]?.isPaid || false;
+                const paidDateISO = userPayments[week.weekNumber]?.paidOn;
+                const paidDate = paidDateISO ? new Date(paidDateISO) : null;
+                
+                const statusClass = isPaid ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700';
+                const statusIcon = isPaid ? '✅' : '❌';
+                const buttonLabel = isAdmin ? 
+                    (isPaid ? 'Marcar como Não Pago' : 'Marcar como Pago') : 
+                    'PIN Req.';
+
+                return `
+                    <div class="flex flex-col md:flex-row items-center justify-between p-3 ${listBgClass} rounded-lg shadow-md hover:ring-2 hover:ring-purple-500 transition duration-150">
+                        <div class="font-medium ${textDarkClass} mb-2 md:mb-0 md:w-1/3">${week.label}</div>
+                        <div class="text-sm ${textGrayClass} mb-2 md:mb-0 md:w-1/3 text-center">Valor: ${formatCurrency(PAYMENT_AMOUNT)}</div>
+                        <div class="md:w-1/3 text-right">
+                            <!-- Botão chama a função que manipula o Local Storage -->
+                            <button onclick="window.app.handlePaymentToggle('${user.id}', ${week.weekNumber}, ${!isPaid})"
+                                class="w-full md:w-auto text-xs text-white font-bold py-2 px-4 rounded-full transition duration-300 shadow-lg ${statusClass}">
+                                ${statusIcon} ${buttonLabel}
+                            </button>
+                            ${paidDate ? `<p class="text-xs ${textGrayClass} mt-1">Pago em: ${formatDate(paidDate)}</p>` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            paymentEl.innerHTML = `
+                <button onclick="window.app.setView('dashboard')" class="text-purple-400 hover:text-pink-500 mb-4 flex items-center">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M9.707 16.707a1 1 0 01-1.414 0l-6-6a1 1 0 010-1.414l6-6a1 1 0 011.414 1.414L5.414 9H16a1 1 0 110 2H5.414l4.293 4.293a1 1 0 010 1.414z" clip-rule="evenodd" />
+                    </svg>
+                    Voltar ao Dashboard (${YEAR})
+                </button>
+                
+                <div class="${cardBgClass} p-6 rounded-lg shadow-2xl space-y-6">
+                    <h2 class="text-3xl font-bold text-pink-500 border-b ${appState.theme === 'light' ? 'border-gray-300' : 'border-gray-700'} pb-2">${user.name} - Registo de Pagamentos
+                    </h2>
+                    
+                    <div class="grid grid-cols-2 gap-4 text-center">
+                        <div class="p-3 ${detailCardBgClass} rounded-lg">
+                            <p class="text-sm ${textGrayClass}">Semanas Pagas</p>
+                            <p class="text-xl font-bold text-cyan-400">${weeksPaid} / ${TOTAL_WEEKS}</p>
+                        </div>
+                        <div class="p-3 ${detailCardBgClass} rounded-lg">
+                            <p class="text-sm ${textGrayClass}">Total Pago</p>
+                            <p class="text-xl font-bold text-green-400">${formatCurrency(totalPaid)}</p>
+                        </div>
+                    </div>
+
+                    <div class="space-y-3 max-h-[70vh] overflow-y-auto p-1">
+                        ${calendarHtml}
+                    </div>
+                </div>
+            `;
+        }
+
+        function render() {
+            if (!appState.isAuthReady) {
+                 // Esta secção é agora ignorada, pois isAuthReady é sempre true
+                return;
+            }
+            
+            document.getElementById('loading-placeholder').innerHTML = '';
+
+            renderHeader(); 
+
+            document.querySelectorAll('.view').forEach(el => el.classList.add('hidden'));
+
+            if (appState.view === 'dashboard') {
+                document.getElementById('dashboard-view').classList.remove('hidden');
+                renderDashboard();
+            } else if (appState.view === 'paymentPage' && appState.selectedUserId) {
+                document.getElementById('payment-page-view').classList.remove('hidden');
+                renderPaymentPage();
+            }
+        }
+        
+        // Lógica de confirmação de reset
+        function promptForResetConfirmation() {
+             if (!isAdminForCurrentYear()) {
+                promptForAdminCode(appState.currentYear);
+                return;
+            }
+            
+            const button = document.getElementById('reset-data-button');
+            if (!button) return;
+            
+            button.innerHTML = `
+                <span class="font-bold">⚠️ CLIQUE PARA CONFIRMAR: ZERAR TUDO ${appState.currentYear}? (APAGA OS DADOS PERMANENTEMENTE)</span>
+            `;
+            button.classList.remove('bg-gray-600', 'hover:bg-gray-700');
+            button.classList.add('bg-red-700', 'hover:bg-red-800', 'animate-pulse');
+            
+            button.onclick = () => performDataReset();
+
+            if (resetConfirmationTimeout) {
+                 clearTimeout(resetConfirmationTimeout);
+                resetConfirmationTimeout = null;
+            }
+            resetConfirmationTimeout = setTimeout(() => {
+                renderDashboard(); 
+                resetConfirmationTimeout = null;
+            }, 7000); 
+        }
+
+        // --- INICIALIZAÇÃO DA APP (Não há mais autenticação) ---
+        function initializeApp() {
+            // 1. Definir o ano inicial
+            const currentActualYear = new Date().getFullYear();
+            if (currentActualYear >= START_YEAR && currentActualYear <= END_YEAR) {
+                 appState.currentYear = currentActualYear;
+            } else {
+                 appState.currentYear = START_YEAR;
+            }
+
+            // 2. Carregar dados do Local Storage
+            loadStateFromLocalStorage(appState.currentYear);
+            
+            // 3. Renderizar a interface
+            render();
+        }
+        
+        // Inicia a aplicação no carregamento da janela
+        window.onload = initializeApp;
+
+        // Exportar funções para o escopo global
+        window.app = { setView, handlePaymentToggle, handlePrizeRegistration, handleYearChange, toggleTheme, promptForAdminCode, checkPinAndAuthenticate, hideAdminModal, promptForResetConfirmation };
+        
+    </script>
+</head>
+
+<body class="dracula-bg dracula-text min-h-screen p-4 sm:p-8">
+
+    <div class="max-w-6xl mx-auto">
+        <!-- Cabeçalho Principal (Com seleção de Ano e Tema) -->
+        <header class="mb-4"> 
+            <div class="flex items-center justify-between mb-4">
+                <!-- Esquerda: Seletor de Ano -->
+                <select id="year-selector" onchange="window.app.handleYearChange(this.value)"
+                        class="bg-gray-700 text-white text-sm rounded-lg border border-purple-500 focus:ring-purple-500 focus:border-purple-500 p-2.5 w-36 transition duration-150">
+                    <!-- Opções preenchidas pelo JS -->
+                </select>
+                
+                <!-- Direita: Alternador de Tema -->
+                <button id="theme-toggle" onclick="window.app.toggleTheme()"
+                        class="p-3 rounded-full transition duration-150 text-yellow-400 bg-gray-700 hover:bg-gray-600">
+                    <!-- Ícone preenchido pelo JS -->
+                </button>
+            </div>
+
+            <div class="text-center">
+                <!-- Título Principal Removido -->
+            </div>
+        </header>
+
+        <!-- Container principal das Vistas -->
+        <main id="app" class="relative">
+            <!-- 1. Placeholder de Carregamento (Simplificado) -->
+            <div id="loading-placeholder" class="flex flex-col justify-center items-center h-48">
+                <!-- Esta mensagem é agora apenas um placeholder temporário antes do JS carregar -->
+                 <span class="text-gray-400 mt-3">A carregar interface...</span>
+            </div>
+
+            <!-- 2. Dashboard View (Vista Inicial) -->
+            <section id="dashboard-view" class="view hidden">
+                <!-- Conteúdo injetado pelo renderDashboard -->
+            </section>
+
+            <!-- 3. Payment Page View (Vista de Pagamento por Utilizador) -->
+            <section id="payment-page-view" class="view hidden">
+                <!-- Conteúdo do calendário será injetado pelo JavaScript -->
+            </section>
+        </main>
+    </div>
+
+    <!-- MODAL DE AUTENTICAÇÃO POR PIN (ADMIN) -->
+    <div id="admin-pin-modal" class="hidden fixed inset-0 bg-gray-900/80 backdrop-blur-sm z-[99] flex items-center justify-center">
+        <div class="bg-gray-800 p-8 rounded-xl shadow-2xl w-full max-w-sm border-t-4 border-pink-500">
+            <h3 class="text-2xl font-bold text-white mb-2">Acesso de Administração</h3>
+            <p class="text-gray-400 mb-6">Introduza o PIN de 5 dígitos para o ano <span id="admin-target-year" class="font-bold text-cyan-400"></span>.</p>
+            
+            <div class="space-y-4">
+                <input type="password" 
+                       id="admin-pin-input" 
+                       maxlength="5"
+                       oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 5)"
+                       class="w-full text-center tracking-[0.5em] font-mono text-3xl p-3 rounded-lg bg-gray-700 border-2 border-gray-600 focus:border-pink-500 focus:ring-pink-500 text-white outline-none"
+                >
+                <p id="admin-error-message" class="text-red-400 text-sm font-semibold hidden">
+                    ❌ PIN Incorreto. Por favor, tente novamente.
+                </p>
+                <button onclick="window.app.checkPinAndAuthenticate()"
+                        class="w-full bg-pink-600 hover:bg-pink-700 text-white font-bold py-3 rounded-lg transition duration-300 shadow-lg">
+                    Autenticar
+                </button>
+                <button onclick="window.app.hideAdminModal()"
+                        class="w-full bg-gray-600 hover:bg-gray-700 text-white/80 text-sm py-2 rounded-lg transition duration-300">
+                    Cancelar
+                </button>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>
